@@ -1,3 +1,6 @@
+mod error;
+
+use crate::error::CommunicationError;
 use log::{debug, error, info};
 use rb645memory::channel::Channel;
 use rb645memory::settings::Settings;
@@ -14,7 +17,7 @@ fn send_command(
     serial_port: &mut Box<dyn SerialPort>,
     command: &[u8],
     rx_length: usize,
-) -> Result<Vec<u8>, ()> {
+) -> Result<Vec<u8>, CommunicationError> {
     let mut receive_buffer: Vec<u8> = vec![0; rx_length];
     serial_port.write_all(command).expect("Write failed!");
     sleep(SERIAL_READ_DELAY);
@@ -26,19 +29,19 @@ fn send_command(
                     return Ok(receive_buffer.clone());
                 } else {
                     error!("Received more bytes than expected");
-                    return Err(());
+                    return Err(CommunicationError);
                 }
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::TimedOut => (),
             Err(e) => {
                 error!("Error reading from serial port: {:?}", e);
-                return Err(());
+                return Err(CommunicationError);
             }
         }
     }
 }
 
-fn send_connect0(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+fn send_connect0(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     let command = [0x02, 0x4d, 0x35, 0x39, 0x47, 0x52, 0x41, 0x4d];
     let mut retries = 3;
     let mut result;
@@ -61,7 +64,7 @@ fn send_connect0(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-fn send_connect1(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+fn send_connect1(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     let command = [0x02];
     let mut retries = 3;
     let mut result;
@@ -85,7 +88,7 @@ fn send_connect1(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-fn send_connect2(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+fn send_connect2(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     let command = [0x06];
     let mut retries = 3;
     let mut result;
@@ -108,7 +111,7 @@ fn send_connect2(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-fn send_connect3(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+fn send_connect3(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     let command = [0x05];
     let mut retries = 3;
     let mut result;
@@ -130,7 +133,7 @@ fn send_connect3(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-fn send_connect4(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+fn send_connect4(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     let command = [0x06];
     let mut retries = 3;
     let mut result;
@@ -153,7 +156,7 @@ fn send_connect4(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-pub fn send_connect(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
+pub fn send_connect(serial_port: &mut Box<dyn SerialPort>) -> Result<(), CommunicationError> {
     send_connect0(serial_port)?;
     send_connect1(serial_port)?;
     send_connect2(serial_port)?;
@@ -162,7 +165,9 @@ pub fn send_connect(serial_port: &mut Box<dyn SerialPort>) -> Result<(), ()> {
     Ok(())
 }
 
-pub fn read_data(serial_port: &mut Box<dyn SerialPort>) -> Result<Vec<Option<Channel>>, ()> {
+pub fn read_data(
+    serial_port: &mut Box<dyn SerialPort>,
+) -> Result<Vec<Option<Channel>>, CommunicationError> {
     let mut command = [0x52, 0x00, 0x00, 0x0b];
     let mut data = vec![];
     for i in 0..22 {
@@ -200,47 +205,53 @@ pub fn read_data(serial_port: &mut Box<dyn SerialPort>) -> Result<Vec<Option<Cha
     debug!("Sending command: {:x?}", command);
     let rx = send_command(serial_port, &command, 15)?;
     let (_, rx_data) = rx.split_at(4);
-    let settings: Settings = rx_data.try_into()?;
-    info!("Settings: {:#?}", settings);
+    match <&[u8] as TryInto<Settings>>::try_into(rx_data) {
+        Ok(settings) => {
+            info!("Settings: {:#?}", settings);
+        }
+        Err(_) => {
+            error!("Error converting data to settings");
+            return Err(CommunicationError);
+        }
+    }
+
     Ok(data)
 }
 
 pub fn write_channels(
     serial_port: &mut Box<dyn SerialPort>,
-    channels: Vec<Option<Channel>>,
-) -> Result<(), ()> {
-    if channels.len() > 22 {
-        error!("Too many channels");
-        Err(())
-    } else {
-        for i in 0..22 {
-            let mut command: Vec<u8> = vec![0x57];
-            let write_address: u16 = (i as u16) * 11;
-            let write_address_bytes = write_address.to_be_bytes();
-            command.push(write_address_bytes[0]);
-            command.push(write_address_bytes[1]);
-            command.push(0x0b);
-            if let Some(Some(channel)) = channels.get(i) {
-                let channel_data: Vec<u8> = channel.into();
-                command.extend(channel_data);
-            } else {
-                command.extend([0xff; 11]);
-            }
-            debug!("Sending command: {:x?}", command);
-            let rx = send_command(serial_port, &command, 1)?;
-            match rx[0] {
-                SUCCESS => (),
-                i => {
-                    error!("Error writing channel: {}", i);
-                    exit(1);
-                }
+    channels: [Option<Channel>; 22],
+) -> Result<(), CommunicationError> {
+    for i in 0..22 {
+        let mut command: Vec<u8> = vec![0x57];
+        let write_address: u16 = (i as u16) * 11;
+        let write_address_bytes = write_address.to_be_bytes();
+        command.push(write_address_bytes[0]);
+        command.push(write_address_bytes[1]);
+        command.push(0x0b);
+        if let Some(Some(channel)) = channels.get(i) {
+            let channel_data: Vec<u8> = channel.into();
+            command.extend(channel_data);
+        } else {
+            command.extend([0xff; 11]);
+        }
+        debug!("Sending command: {:x?}", command);
+        let rx = send_command(serial_port, &command, 1)?;
+        match rx[0] {
+            SUCCESS => (),
+            i => {
+                error!("Error writing channel: {}", i);
+                exit(1);
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
-pub fn write_settings(serial_port: &mut Box<dyn SerialPort>, settings: Settings) -> Result<(), ()> {
+pub fn write_settings(
+    serial_port: &mut Box<dyn SerialPort>,
+    settings: Settings,
+) -> Result<(), CommunicationError> {
     let mut command: Vec<u8> = vec![0x57];
     let write_address: u16 = (22) * 11;
     let write_address_bytes = write_address.to_be_bytes();
