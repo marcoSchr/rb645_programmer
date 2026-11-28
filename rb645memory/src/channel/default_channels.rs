@@ -10,8 +10,8 @@ use crate::channel::Dcs::{
 use crate::channel::TxPower::{High, Low};
 use crate::channel::{Channel, ChannelData};
 
-pub fn default_pmr_channels() -> Vec<Option<Channel>> {
-    vec![
+pub fn default_pmr_channels() -> [Option<Channel>; 22] {
+    [
         Some(Channel {
             rx_frequency: 44600625,
             tx_frequency: 44600625,
@@ -277,8 +277,8 @@ pub fn default_pmr_channels() -> Vec<Option<Channel>> {
     ]
 }
 
-pub fn default_frs_channels() -> Vec<Option<Channel>> {
-    vec![
+pub fn default_frs_channels() -> [Option<Channel>; 22] {
+    [
         Some(Channel {
             rx_frequency: 46256250,
             tx_frequency: 46256250,
